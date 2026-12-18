@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Live Photo</string>
+
+    <!-- Camera screen -->
+    <string name="brand_title">Live Photo</string>
+    <string name="brand_subtitle">لحظات تتحرك</string>
+    <string name="duration_pill">٣ ثوانٍ</string>
+    <string name="recording">جاري التسجيل</string>
+    <string name="status_preparing">جاري تجهيز الكاميرا…</string>
+    <string name="status_ready">اضغط لالتقاط لحظة حيّة</string>
+    <string name="status_capturing">ثبّت اللحظة… نسجّل الحركة</string>
+    <string name="status_processing">جاري تجهيز اللحظة…</string>
+    <string name="status_idle">الكاميرا غير جاهزة — أعد فتح التطبيق</string>
+    <string name="hint_capture">١٫٥ ثانية قبل الضغط و١٫٥ بعده</string>
+    <string name="note_fallback">الدقة الكاملة غير متاحة — الغلاف من الفيديو</string>
+    <string name="note_no_audio">الفيديو بدون صوت</string>
+    <string name="note_separator"> • </string>
+    <string name="success_title">تم حفظ اللحظة</string>
+    <string name="success_body">الصورة والحركة محفوظتان في الاستوديو</string>
+    <string name="capture_error_generic">تعذّر تجهيز اللحظة. حاول مرة أخرى.</string>
+    <string name="capture_error_busy">الكاميرا لسه بتجهز. جرّب بعد لحظة.</string>
+    <string name="audio_denied_toast">تم التشغيل بدون صوت</string>
+
+    <!-- Permissions -->
+    <string name="permission_title">نحتاج الكاميرا</string>
+    <string name="permission_body">نستخدم الكاميرا والميكروفون لتصوير لحظة قصيرة تتحرك داخل صورة واحدة. الفيديو يبقى على جهازك فقط.</string>
+    <string name="permission_grant">السماح بالوصول</string>
+    <string name="permission_settings">فتح الإعدادات</string>
+    <string name="permission_camera_denied">لم يتم السماح بالكاميرا. فعّل الصلاحية من الإعدادات للمتابعة.</string>
+    <string name="permission_camera_required">صلاحية الكاميرا مطلوبة لالتقاط اللحظات.</string>
+
+    <!-- Cover picker -->
+    <string name="picker_title">اختر لحظة الغلاف</string>
+    <string name="picker_subtitle">اسحب على الشريط لاختيار الفريم الذي يظهر في الاستوديو</string>
+    <string name="badge_original">الصورة الأصلية</string>
+    <string name="badge_frame">فريم من الفيديو</string>
+    <string name="picker_save">حفظ في الاستوديو</string>
+    <string name="picker_back">رجوع</string>
+    <string name="picker_saving_title">جاري بناء الـ Motion Photo</string>
+    <string name="picker_saving_body">نادمج الصورة مع الحركة وبيانات التشغيل…</string>
+    <string name="picker_error_save">تعذّر الحفظ. حاول مرة أخرى.</string>
+    <string name="picker_error_missing">ملفات اللحظة غير موجودة.</string>
+    <string name="picker_saved_toast">تم الحفظ في الاستوديو</string>
+    <string name="file_hint">سيُحفظ باسم LIVE_…MP.jpg في Pictures/MotionPhoto</string>
+    <string name="time_zero">0:00</string>
+    <string name="time_end">0:03.0</string>
+
+    <!-- Accessibility -->
+    <string name="cd_shutter">زر التصوير</string>
+    <string name="cd_preview">معاينة الكاميرا</string>
+    <string name="cd_back">رجوع</string>
+    <string name="cd_focus">نقطة التركيز</string>
+    <string name="cd_filmstrip">شريط الفريمات</string>
+    <string name="cd_frame_preview">معاينة الفريم المختار</string>
+    <string name="cd_saved">تم الحفظ</string>
+    <string name="cd_camera_icon">أيقونة الكاميرا</string>
+    <string name="cd_motion_icon">أيقونة الحركة</string>
+</resources>

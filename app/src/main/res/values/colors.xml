@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#0B0D0F</color>
+    <color name="surface">#171A1D</color>
+    <color name="cream">#F5F0E6</color>
+    <color name="cream_muted">#A8A39A</color>
+    <color name="coral">#FF5B35</color>
+    <color name="coral_soft">#33FF5B35</color>
+    <color name="mint">#7BE0B8</color>
+    <color name="glass">#CC14171A</color>
+    <color name="glass_stroke">#26FFFFFF</color>
+    <color name="icon_bg">#0B0D0F</color>
+</resources>
