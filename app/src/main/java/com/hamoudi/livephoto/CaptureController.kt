@@ -43,13 +43,14 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Owns the CameraX use cases and the rolling pre-roll recording.
+ * Owns the CameraX use cases, focus/exposure controls, camera switching and
+ * the rolling pre-roll recording.
  *
  * The camera records short rolling segments (max [ROLL_SEGMENT_MS]). When the
- * user taps, the current segment is stopped after the post-roll, then trimmed
- * with [VideoTrimmer] to keep [PRE_ROLL_US] before and [POST_ROLL_US] after
- * the tap. A full-resolution still is captured at the same moment when the
- * device supports Preview + ImageCapture + VideoCapture together.
+ * user taps, the current segment is stopped after the configured post-roll,
+ * then trimmed with [VideoTrimmer] to keep half of [durationSeconds] before
+ * and half after the tap. A full-resolution still is captured at the same
+ * moment when the device supports Preview + ImageCapture + VideoCapture.
  */
 class CaptureController(
     private val context: Context,
@@ -62,6 +63,7 @@ class CaptureController(
         fun onStateChanged(state: UiState)
         fun onCaptureReady(result: CaptureResult)
         fun onError(message: String)
+        fun onCameraInfoChanged(info: CameraUiInfo) {}
     }
 
     enum class Phase { IDLE, PREPARING, READY, CAPTURING, PROCESSING }
@@ -83,8 +85,37 @@ class CaptureController(
         val audio: Boolean
     )
 
+    data class CameraUiInfo(
+        val lensFacing: Int,
+        val hasFront: Boolean,
+        val hasBack: Boolean,
+        val exposureSupported: Boolean
+    )
+
+    data class FocusResult(
+        val meteringStarted: Boolean,
+        val focusSupported: Boolean,
+        val exposureSupported: Boolean,
+        val exposureMin: Int,
+        val exposureMax: Int,
+        val exposureStepEv: Float,
+        val exposureIndex: Int
+    )
+
     var audioEnabled: Boolean = true
     val isRunning: Boolean get() = started
+
+    /** Total Live Photo duration in seconds. The tap sits in the middle. */
+    var durationSeconds: Int = DEFAULT_DURATION_SECONDS
+        set(value) {
+            val clamped = value.coerceIn(MIN_DURATION_SECONDS, MAX_DURATION_SECONDS)
+            if (field == clamped) return
+            field = clamped
+            onDurationChanged()
+        }
+
+    private val preRollMs: Long get() = durationSeconds * 500L
+    private val postRollMs: Long get() = durationSeconds * 1000L - preRollMs
 
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val tempDir = File(context.cacheDir, "livephoto")
@@ -100,6 +131,13 @@ class CaptureController(
     private var fullRes = false
     private var scope: CoroutineScope? = null
     private var phase = Phase.IDLE
+
+    private var lensFacing = CameraSelector.LENS_FACING_BACK
+    private var hasFront = false
+    private var hasBack = false
+    private var exposureIndex = 0
+    private var cameraGeneration = 0
+    private var switching = false
 
     private var sessionId = 0
     private var activeGeneration = 0
@@ -122,10 +160,13 @@ class CaptureController(
         started = true
         val session = ++sessionId
         activeGeneration++
+        cameraGeneration++
         captureInProgress = false
+        switching = false
         rotating = false
         consecutiveFailures = 0
         activeRecording = null
+        segmentFile = null
         segmentStarted = false
         fullRes = false
         phase = Phase.PREPARING
@@ -141,6 +182,8 @@ class CaptureController(
                 val cameraProvider = future.get()
                 provider = cameraProvider
                 bindUseCases(cameraProvider)
+                applyExposureReset()
+                emitCameraInfo()
                 startRollingSegment()
             } catch (_: Throwable) {
                 stop()
@@ -154,7 +197,9 @@ class CaptureController(
         started = false
         sessionId++
         activeGeneration++
+        cameraGeneration++
         captureInProgress = false
+        switching = false
         rotating = false
         phase = Phase.IDLE
         tickerJob?.cancel()
@@ -196,30 +241,239 @@ class CaptureController(
     }
 
     fun resumeAfterCapture() {
-        if (!started || captureInProgress || activeRecording != null) return
+        if (!started || captureInProgress || switching || activeRecording != null) return
         startRollingSegment()
     }
 
-    fun focusAt(x: Float, y: Float) {
-        val cam = camera ?: return
+    /** Switches between the front and rear camera safely. */
+    fun switchCamera() {
+        if (!started || switching || captureInProgress) return
+        if (phase == Phase.CAPTURING || phase == Phase.PROCESSING) return
+        val cameraProvider = provider ?: return
+        val target = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+            CameraSelector.LENS_FACING_BACK
+        } else {
+            CameraSelector.LENS_FACING_FRONT
+        }
+        val available = if (target == CameraSelector.LENS_FACING_FRONT) hasFront else hasBack
+        if (!available) {
+            listener.onError(context.getString(R.string.camera_unavailable))
+            return
+        }
+
+        switching = true
+        // Invalidate every callback that belongs to the old camera.
+        activeGeneration++
+        cameraGeneration++
+        tickerJob?.cancel()
+        rotateJob?.cancel()
+        tickerJob = null
+        rotateJob = null
+        pendingStop = null
+        pendingStill = null
+
+        val oldRecording = activeRecording
+        val oldFile = segmentFile
+        activeRecording = null
+        segmentFile = null
+        segmentStarted = false
+        if (oldRecording != null) {
+            try {
+                oldRecording.stop()
+            } catch (_: Exception) {
+                oldFile?.delete()
+            }
+        } else {
+            oldFile?.delete()
+        }
         try {
-            val point = previewView.meteringPointFactory.createPoint(x, y)
-            val action = FocusMeteringAction.Builder(point).build()
-            cam.cameraControl.startFocusAndMetering(action)
+            cameraProvider.unbindAll()
         } catch (_: Exception) {
+        }
+        camera = null
+        preview = null
+        imageCapture = null
+        videoCapture = null
+        recorder = null
+
+        lensFacing = target
+        phase = Phase.PREPARING
+        emit(0f)
+        try {
+            bindUseCases(cameraProvider)
+        } catch (_: Throwable) {
+            // Roll back to the previous camera when the new one cannot bind.
+            val previous = if (target == CameraSelector.LENS_FACING_FRONT) {
+                CameraSelector.LENS_FACING_BACK
+            } else {
+                CameraSelector.LENS_FACING_FRONT
+            }
+            val fallbackAvailable = if (previous == CameraSelector.LENS_FACING_FRONT) hasFront else hasBack
+            if (fallbackAvailable) {
+                try {
+                    lensFacing = previous
+                    cameraProvider.unbindAll()
+                    bindUseCases(cameraProvider)
+                } catch (_: Throwable) {
+                    switching = false
+                    stop()
+                    listener.onError(context.getString(R.string.capture_error_generic))
+                    return
+                }
+            } else {
+                switching = false
+                stop()
+                listener.onError(context.getString(R.string.capture_error_generic))
+                return
+            }
+        }
+        switching = false
+        applyExposureReset()
+        emitCameraInfo()
+        if (started) startRollingSegment()
+    }
+
+    /**
+     * Starts focus/metering at the preview point. [onStarted] reports the
+     * camera capabilities for the new point; [onComplete] reports whether the
+     * focus/metering action succeeded (or timed out). Both run on the main
+     * thread and are ignored after a camera switch or stop.
+     */
+    fun focusAt(
+        x: Float,
+        y: Float,
+        onStarted: (FocusResult) -> Unit,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val cam = camera
+        if (!started || cam == null) {
+            onStarted(unsupportedFocus())
+            onComplete(false)
+            return
+        }
+        val gen = cameraGeneration
+        val info = cam.cameraInfo
+        val state = info.exposureState
+        val range = state.exposureCompensationRange
+        val exposureSupported = state.isExposureCompensationSupported &&
+            range.upper > range.lower
+        val exposureMin = if (exposureSupported) range.lower else 0
+        val exposureMax = if (exposureSupported) range.upper else 0
+        val stepEv = if (exposureSupported) state.exposureCompensationStep.toFloat() else 0f
+        val current = if (exposureSupported) {
+            exposureIndex.coerceIn(exposureMin, exposureMax)
+        } else {
+            0
+        }
+
+        val point = try {
+            previewView.meteringPointFactory.createPoint(x, y)
+        } catch (_: Throwable) {
+            null
+        }
+        if (point == null) {
+            onStarted(
+                FocusResult(false, false, exposureSupported, exposureMin, exposureMax, stepEv, current)
+            )
+            onComplete(false)
+            return
+        }
+
+        // Prefer AF + AE + AWB, then fall back to the best supported subset.
+        val candidates = listOf(
+            FocusMeteringAction.Builder(point).build() to true,
+            FocusMeteringAction.Builder(
+                point,
+                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+            ).build() to true,
+            FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE).build() to false,
+            FocusMeteringAction.Builder(
+                point,
+                FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB
+            ).build() to false,
+            FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF).build() to true
+        )
+        var action: FocusMeteringAction? = null
+        var focusSupported = false
+        for ((candidate, includesAf) in candidates) {
+            if (info.isFocusMeteringSupported(candidate)) {
+                action = candidate
+                focusSupported = includesAf
+                break
+            }
+        }
+
+        if (action == null) {
+            onStarted(
+                FocusResult(false, false, exposureSupported, exposureMin, exposureMax, stepEv, current)
+            )
+            onComplete(false)
+            return
+        }
+
+        onStarted(
+            FocusResult(
+                meteringStarted = true,
+                focusSupported = focusSupported,
+                exposureSupported = exposureSupported,
+                exposureMin = exposureMin,
+                exposureMax = exposureMax,
+                exposureStepEv = stepEv,
+                exposureIndex = current
+            )
+        )
+
+        val valid = { started && gen == cameraGeneration && cam === camera }
+        try {
+            val future = cam.cameraControl.startFocusAndMetering(action)
+            future.addListener({
+                val success = if (future.isCancelled) {
+                    false
+                } else {
+                    try {
+                        future.get().isFocusSuccessful
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                if (valid()) onComplete(success)
+            }, mainExecutor)
+        } catch (_: Throwable) {
+            if (valid()) onComplete(false)
         }
     }
 
+    /** Clamps and applies an exposure compensation index. */
+    fun setExposureIndex(index: Int): Int {
+        val cam = camera ?: return exposureIndex
+        val state = cam.cameraInfo.exposureState
+        if (!state.isExposureCompensationSupported) return exposureIndex
+        val range = state.exposureCompensationRange
+        if (range.upper <= range.lower) return exposureIndex
+        val clamped = index.coerceIn(range.lower, range.upper)
+        if (clamped == exposureIndex) return clamped
+        exposureIndex = clamped
+        try {
+            cam.cameraControl.setExposureCompensationIndex(clamped)
+        } catch (_: Throwable) {
+        }
+        return clamped
+    }
+
     fun capture() {
-        if (!started || captureInProgress) return
+        if (!started || captureInProgress || switching) return
         val recording = activeRecording
         val currentFile = segmentFile
         if (recording == null || !segmentStarted || phase != Phase.READY || currentFile == null) {
             listener.onError(context.getString(R.string.capture_error_busy))
             return
         }
+        val preRollMsSnapshot = preRollMs
+        val postRollMsSnapshot = postRollMs
+        val preRollUsSnapshot = preRollMsSnapshot * 1000L
+        val postRollUsSnapshot = postRollMsSnapshot * 1000L
         val elapsed = SystemClock.elapsedRealtime() - segmentStartElapsed
-        if (elapsed < PRE_ROLL_MS) {
+        if (elapsed < preRollMsSnapshot) {
             listener.onError(context.getString(R.string.capture_error_busy))
             return
         }
@@ -284,12 +538,12 @@ class CaptureController(
                     val postStart = SystemClock.elapsedRealtime()
                     while (isActive) {
                         val elapsedPost = SystemClock.elapsedRealtime() - postStart
-                        if (elapsedPost >= POST_ROLL_MS) break
-                        emit((elapsedPost.toFloat() / POST_ROLL_MS).coerceIn(0f, 1f))
+                        if (elapsedPost >= postRollMsSnapshot) break
+                        emit((elapsedPost.toFloat() / postRollMsSnapshot).coerceIn(0f, 1f))
                         delay(40)
                     }
                 }
-                delay(POST_ROLL_MS)
+                delay(postRollMsSnapshot)
                 postTicker.cancel()
                 emit(1f)
 
@@ -318,8 +572,8 @@ class CaptureController(
                             input = finalizedFile,
                             output = trimmedOutput,
                             pressUs = pressUs,
-                            preRollUs = PRE_ROLL_US,
-                            postRollUs = POST_ROLL_US
+                            preRollUs = preRollUsSnapshot,
+                            postRollUs = postRollUsSnapshot
                         )
                     } catch (_: Throwable) {
                         null
@@ -346,7 +600,7 @@ class CaptureController(
                         try {
                             FrameExtractor.getInfo(finalizedFile.absolutePath).durationUs
                         } catch (_: Throwable) {
-                            pressUs + POST_ROLL_US
+                            pressUs + postRollUsSnapshot
                         }
                     }.coerceAtLeast(1L)
                     pressInClip = pressUs.coerceIn(0L, (durationUs - 1L).coerceAtLeast(0L))
@@ -396,16 +650,41 @@ class CaptureController(
         }
     }
 
+    private fun onDurationChanged() {
+        if (!started || captureInProgress || switching || !segmentStarted) return
+        tickerJob?.cancel()
+        val elapsed = SystemClock.elapsedRealtime() - segmentStartElapsed
+        if (elapsed >= preRollMs) {
+            phase = Phase.READY
+            emit(1f)
+        } else {
+            phase = Phase.PREPARING
+            emit((elapsed.toFloat() / preRollMs).coerceIn(0f, 1f))
+            startReadyTicker(activeGeneration)
+        }
+    }
+
     private fun bindUseCases(cameraProvider: ProcessCameraProvider) {
         cameraProvider.unbindAll()
+        hasBack = hasCameraSafe(cameraProvider, CameraSelector.DEFAULT_BACK_CAMERA)
+        hasFront = hasCameraSafe(cameraProvider, CameraSelector.DEFAULT_FRONT_CAMERA)
+        if (lensFacing == CameraSelector.LENS_FACING_BACK && !hasBack) {
+            lensFacing = CameraSelector.LENS_FACING_FRONT
+        } else if (lensFacing == CameraSelector.LENS_FACING_FRONT && !hasFront) {
+            lensFacing = CameraSelector.LENS_FACING_BACK
+        }
         val selector = when {
-            cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
-                CameraSelector.DEFAULT_BACK_CAMERA
-
-            cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) ->
+            lensFacing == CameraSelector.LENS_FACING_FRONT && hasFront ->
                 CameraSelector.DEFAULT_FRONT_CAMERA
 
+            hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
+            hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
             else -> throw IllegalStateException("No camera available")
+        }
+        lensFacing = if (selector == CameraSelector.DEFAULT_FRONT_CAMERA) {
+            CameraSelector.LENS_FACING_FRONT
+        } else {
+            CameraSelector.LENS_FACING_BACK
         }
 
         val previewUseCase = Preview.Builder()
@@ -454,11 +733,52 @@ class CaptureController(
             imageCapture = null
             fullRes = false
         }
+        cameraGeneration++
+    }
+
+    private fun hasCameraSafe(
+        cameraProvider: ProcessCameraProvider,
+        selector: CameraSelector
+    ): Boolean = try {
+        cameraProvider.hasCamera(selector)
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun applyExposureReset() {
+        exposureIndex = 0
+        val cam = camera ?: return
+        val state = cam.cameraInfo.exposureState
+        if (!state.isExposureCompensationSupported) return
+        val range = state.exposureCompensationRange
+        if (range.upper <= range.lower) return
+        val zero = 0.coerceIn(range.lower, range.upper)
+        exposureIndex = zero
+        try {
+            cam.cameraControl.setExposureCompensationIndex(zero)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun emitCameraInfo() {
+        val cam = camera
+        val state = cam?.cameraInfo?.exposureState
+        val exposureSupported = state != null &&
+            state.isExposureCompensationSupported &&
+            state.exposureCompensationRange.upper > state.exposureCompensationRange.lower
+        listener.onCameraInfoChanged(
+            CameraUiInfo(
+                lensFacing = lensFacing,
+                hasFront = hasFront,
+                hasBack = hasBack,
+                exposureSupported = exposureSupported
+            )
+        )
     }
 
     @SuppressLint("MissingPermission")
     private fun startRollingSegment() {
-        if (!started || captureInProgress || activeRecording != null) return
+        if (!started || captureInProgress || switching || activeRecording != null) return
         val rec = recorder ?: return
         tempDir.mkdirs()
         val generation = ++activeGeneration
@@ -549,7 +869,7 @@ class CaptureController(
         tickerJob = sessionScope.launch {
             while (isActive && started && generation == activeGeneration && !captureInProgress) {
                 val elapsed = SystemClock.elapsedRealtime() - segmentStartElapsed
-                val progress = (elapsed.toFloat() / PRE_ROLL_MS).coerceIn(0f, 1f)
+                val progress = (elapsed.toFloat() / preRollMs).coerceIn(0f, 1f)
                 if (progress >= 1f) {
                     phase = Phase.READY
                     emit(1f)
@@ -606,6 +926,9 @@ class CaptureController(
     private fun fileForGeneration(generation: Int): File? =
         if (generation == activeGeneration) segmentFile else null
 
+    private fun unsupportedFocus(): FocusResult =
+        FocusResult(false, false, false, 0, 0, 0f, 0)
+
     private fun audioAvailable(): Boolean = audioEnabled && hasAudioPermission()
 
     private fun hasAudioPermission(): Boolean =
@@ -633,10 +956,9 @@ class CaptureController(
     }
 
     companion object {
-        const val PRE_ROLL_MS = 1_500L
-        const val POST_ROLL_MS = 1_500L
-        const val PRE_ROLL_US = PRE_ROLL_MS * 1000L
-        const val POST_ROLL_US = POST_ROLL_MS * 1000L
+        const val MIN_DURATION_SECONDS = 2
+        const val MAX_DURATION_SECONDS = 10
+        const val DEFAULT_DURATION_SECONDS = 3
         const val ROLL_SEGMENT_MS = 20_000L
     }
 }

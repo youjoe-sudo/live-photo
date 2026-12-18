@@ -7,14 +7,19 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -35,8 +40,12 @@ class MainActivity : AppCompatActivity() {
     private var latestState: CaptureController.UiState? = null
     private var pulseAnimator: ValueAnimator? = null
     private var successHideJob: Job? = null
+    private var sliderHideJob: Job? = null
     private var permissionDenied = false
     private var audioDeniedNotified = false
+    private var selectedDurationSeconds = CaptureController.DEFAULT_DURATION_SECONDS
+    private var canSwitchCamera = false
+    private var focusRequestId = 0
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -84,6 +93,12 @@ class MainActivity : AppCompatActivity() {
         override fun onError(message: String) {
             Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
         }
+
+        override fun onCameraInfoChanged(info: CaptureController.CameraUiInfo) {
+            canSwitchCamera = info.hasFront && info.hasBack
+            hideFocusUi()
+            updateSwitchButton(latestState?.phase)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,30 +114,53 @@ class MainActivity : AppCompatActivity() {
 
         applyInsets()
 
-        controller = CaptureController(
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        selectedDurationSeconds = prefs.getInt(
+            KEY_DURATION,
+            CaptureController.DEFAULT_DURATION_SECONDS
+        ).coerceIn(
+            CaptureController.MIN_DURATION_SECONDS,
+            CaptureController.MAX_DURATION_SECONDS
+        )
+
+        val captureController = CaptureController(
             context = applicationContext,
             lifecycleOwner = this,
             previewView = binding.previewView,
             listener = controllerListener
         )
+        captureController.durationSeconds = selectedDurationSeconds
+        controller = captureController
+
+        buildDurationOptions()
+        updateDurationUi()
 
         binding.shutter.setOnClickListener { onShutterClick() }
         binding.shutter.isEnabled = false
         binding.permissionGrantButton.setOnClickListener { requestPermissions() }
         binding.permissionSettingsButton.setOnClickListener { openAppSettings() }
 
+        binding.switchCamera.setOnClickListener { onSwitchCameraClick() }
+        binding.switchCamera.isEnabled = false
+        binding.switchCamera.alpha = 0.35f
+
+        binding.exposureSlider.onExposureChanged = { index ->
+            controller?.setExposureIndex(index)
+        }
+        binding.exposureSlider.onInteraction = {
+            scheduleSliderHide()
+        }
+
         binding.previewView.setOnTouchListener { view, event ->
             if (event.actionMasked == MotionEvent.ACTION_UP) {
                 view.performClick()
-                controller?.focusAt(event.x, event.y)
-                showFocusRing(event.x, event.y)
+                handlePreviewTap(event.x, event.y)
             }
             true
         }
 
         if (!hasCameraPermission()) {
             showPermissionOverlay(denied = false)
-            val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
             if (!prefs.getBoolean(KEY_ASKED_CAMERA, false)) {
                 prefs.edit().putBoolean(KEY_ASKED_CAMERA, true).apply()
                 binding.root.post { requestPermissions() }
@@ -144,11 +182,10 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         controller?.stop()
         stopPulse()
+        hideFocusUi()
         binding.shutter.isEnabled = false
         successHideJob?.cancel()
         binding.successBanner.isVisible = false
-        binding.focusRing.animate().cancel()
-        binding.focusRing.isVisible = false
     }
 
     override fun onDestroy() {
@@ -161,6 +198,7 @@ class MainActivity : AppCompatActivity() {
         val c = controller ?: return
         if (c.isRunning) return
         c.audioEnabled = hasAudioPermission()
+        c.durationSeconds = selectedDurationSeconds
         c.start()
     }
 
@@ -169,7 +207,208 @@ class MainActivity : AppCompatActivity() {
         val state = latestState
         if (state?.phase != CaptureController.Phase.READY || !binding.shutter.isEnabled) return
         binding.shutter.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        hideFocusUi()
         c.capture()
+    }
+
+    private fun onSwitchCameraClick() {
+        val c = controller ?: return
+        if (!canSwitchCamera) {
+            Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        binding.switchCamera.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        hideFocusUi()
+        binding.switchCameraIcon.animate().rotationBy(180f).setDuration(260).start()
+        c.switchCamera()
+    }
+
+    private fun handlePreviewTap(x: Float, y: Float) {
+        val c = controller ?: return
+        if (!c.isRunning) return
+        val token = ++focusRequestId
+        cancelSliderHide()
+        hideExposureSlider(immediate = true)
+        binding.focusRing.showAt(x, y)
+        c.focusAt(
+            x,
+            y,
+            onStarted = { info ->
+                if (token == focusRequestId) {
+                    if (info.exposureSupported) {
+                        binding.exposureSlider.configure(
+                            info.exposureMin,
+                            info.exposureMax,
+                            info.exposureStepEv,
+                            info.exposureIndex
+                        )
+                        positionAndShowSlider(x, y)
+                        scheduleSliderHide()
+                    } else {
+                        hideExposureSlider(immediate = true)
+                    }
+                }
+            },
+            onComplete = { success ->
+                if (token == focusRequestId) {
+                    binding.focusRing.resolve(success)
+                }
+            }
+        )
+    }
+
+    private fun positionAndShowSlider(focusX: Float, focusY: Float) {
+        val slider = binding.exposureSlider
+        val rootW = binding.root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val rootH = binding.root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val sliderW = slider.width.takeIf { it > 0 } ?: dp(56)
+        val sliderH = slider.height.takeIf { it > 0 } ?: dp(208)
+        val margin = dp(10).toFloat()
+        val gap = dp(46).toFloat()
+        var sx = focusX + gap
+        if (sx + sliderW > rootW - margin) sx = focusX - gap - sliderW
+        sx = sx.coerceIn(margin, (rootW - sliderW - margin).coerceAtLeast(margin))
+        val minY = dp(96)
+        val maxY = (rootH - sliderH - dp(120)).coerceAtLeast(minY)
+        val sy = (focusY - sliderH / 2f).coerceIn(minY.toFloat(), maxY.toFloat())
+        slider.animate().cancel()
+        slider.translationX = sx.toFloat()
+        slider.translationY = sy
+        if (!slider.isVisible) {
+            slider.alpha = 0f
+            slider.isVisible = true
+        }
+        slider.animate().alpha(1f).setDuration(150).start()
+    }
+
+    private fun scheduleSliderHide() {
+        sliderHideJob?.cancel()
+        sliderHideJob = lifecycleScope.launch {
+            delay(SLIDER_HIDE_DELAY_MS)
+            hideExposureSlider(immediate = false)
+        }
+    }
+
+    private fun cancelSliderHide() {
+        sliderHideJob?.cancel()
+        sliderHideJob = null
+    }
+
+    private fun hideExposureSlider(immediate: Boolean) {
+        val slider = binding.exposureSlider
+        if (!slider.isVisible) return
+        slider.animate().cancel()
+        if (immediate) {
+            slider.isVisible = false
+            slider.alpha = 1f
+            return
+        }
+        slider.animate()
+            .alpha(0f)
+            .setDuration(180)
+            .withEndAction {
+                slider.isVisible = false
+                slider.alpha = 1f
+            }
+            .start()
+    }
+
+    private fun hideFocusUi() {
+        focusRequestId++
+        cancelSliderHide()
+        binding.focusRing.cancel()
+        binding.exposureSlider.animate().cancel()
+        binding.exposureSlider.isVisible = false
+        binding.exposureSlider.alpha = 1f
+    }
+
+    private fun buildDurationOptions() {
+        val container = binding.durationOptions
+        container.removeAllViews()
+        val typeface = ResourcesCompat.getFont(this, R.font.ibm_plex_sans_arabic)
+        for (seconds in CaptureController.MIN_DURATION_SECONDS..CaptureController.MAX_DURATION_SECONDS) {
+            val chip = TextView(this)
+            chip.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+            chip.gravity = Gravity.CENTER
+            chip.setPadding(dp(12), 0, dp(12), 0)
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            chip.typeface = typeface
+            chip.background = ContextCompat.getDrawable(this, R.drawable.bg_duration_chip)
+            chip.text = getString(R.string.duration_chip, toArabicDigits(seconds))
+            chip.contentDescription = getString(R.string.duration_chip_cd, toArabicDigits(seconds))
+            chip.tag = seconds
+            chip.isClickable = true
+            chip.isFocusable = true
+            chip.setOnClickListener { selectDuration(seconds) }
+            container.addView(chip)
+        }
+    }
+
+    private fun selectDuration(seconds: Int) {
+        val clamped = seconds.coerceIn(
+            CaptureController.MIN_DURATION_SECONDS,
+            CaptureController.MAX_DURATION_SECONDS
+        )
+        if (clamped == selectedDurationSeconds) return
+        selectedDurationSeconds = clamped
+        controller?.durationSeconds = clamped
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_DURATION, clamped)
+            .apply()
+        updateDurationUi()
+    }
+
+    private fun updateDurationUi() {
+        val container = binding.durationOptions
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i) as? TextView ?: continue
+            val seconds = child.tag as? Int ?: continue
+            val selected = seconds == selectedDurationSeconds
+            child.isSelected = selected
+            child.setTextColor(
+                ContextCompat.getColor(this, if (selected) R.color.ink else R.color.cream)
+            )
+        }
+        binding.durationPillText.text = getString(
+            R.string.duration_pill_value,
+            toArabicDigits(selectedDurationSeconds)
+        )
+        val half = if (selectedDurationSeconds % 2 == 0) {
+            toArabicDigits(selectedDurationSeconds / 2)
+        } else {
+            toArabicDigits(selectedDurationSeconds / 2) + "٫٥"
+        }
+        binding.hintText.text = getString(R.string.hint_capture_duration, half, half)
+    }
+
+    private fun toArabicDigits(value: Int): String {
+        val builder = StringBuilder()
+        for (ch in value.toString()) {
+            if (ch in '0'..'9') {
+                builder.append(('٠'.code + (ch - '0')).toChar())
+            } else {
+                builder.append(ch)
+            }
+        }
+        return builder.toString()
+    }
+
+    private fun updateSwitchButton(phase: CaptureController.Phase?) {
+        val canSwitchNow = canSwitchCamera &&
+            (phase == CaptureController.Phase.READY ||
+                phase == CaptureController.Phase.PREPARING)
+        binding.switchCamera.isEnabled = canSwitchNow
+        binding.switchCamera.alpha = when {
+            !canSwitchCamera -> 0.35f
+            canSwitchNow -> 1f
+            else -> 0.5f
+        }
     }
 
     private fun render(state: CaptureController.UiState) {
@@ -177,6 +416,7 @@ class MainActivity : AppCompatActivity() {
         binding.shutter.setProgress(state.progress)
         binding.shutter.setCapturing(state.phase == CaptureController.Phase.CAPTURING)
         binding.shutter.isEnabled = state.phase == CaptureController.Phase.READY
+        updateSwitchButton(state.phase)
 
         binding.statusText.setText(
             when (state.phase) {
@@ -284,26 +524,6 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
-    private fun showFocusRing(x: Float, y: Float) {
-        val ring = binding.focusRing
-        val size = if (ring.width > 0) ring.width.toFloat() else dp(64).toFloat()
-        ring.animate().cancel()
-        ring.translationX = x - size / 2f
-        ring.translationY = y - size / 2f
-        ring.isVisible = true
-        ring.scaleX = 1.35f
-        ring.scaleY = 1.35f
-        ring.alpha = 1f
-        ring.animate()
-            .scaleX(1f)
-            .scaleY(1f)
-            .alpha(0f)
-            .setStartDelay(420)
-            .setDuration(420)
-            .withEndAction { ring.isVisible = false }
-            .start()
-    }
-
     private fun requestPermissions() {
         permissionLauncher.launch(
             arrayOf(
@@ -369,5 +589,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS = "live_photo_prefs"
         private const val KEY_ASKED_CAMERA = "asked_camera"
+        private const val KEY_DURATION = "duration_seconds"
+        private const val SLIDER_HIDE_DELAY_MS = 5_500L
     }
 }

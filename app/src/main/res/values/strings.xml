@@ -6,6 +6,10 @@
     <string name="brand_title">Live Photo</string>
     <string name="brand_subtitle">لحظات تتحرك</string>
     <string name="duration_pill">٣ ثوانٍ</string>
+    <string name="duration_pill_value">%1$s ثوانٍ</string>
+    <string name="duration_control_title">مدة اللحظة الكاملة</string>
+    <string name="duration_chip">%1$s ث</string>
+    <string name="duration_chip_cd">مدة اللحظة %1$s ثوانٍ</string>
     <string name="recording">جاري التسجيل</string>
     <string name="status_preparing">جاري تجهيز الكاميرا…</string>
     <string name="status_ready">اضغط لالتقاط لحظة حيّة</string>
@@ -13,6 +17,8 @@
     <string name="status_processing">جاري تجهيز اللحظة…</string>
     <string name="status_idle">الكاميرا غير جاهزة — أعد فتح التطبيق</string>
     <string name="hint_capture">١٫٥ ثانية قبل الضغط و١٫٥ بعده</string>
+    <string name="hint_capture_duration">%1$s ثانية قبل الضغط و%2$s بعده</string>
+    <string name="camera_unavailable">الكاميرا الأخرى غير متاحة على هذا الجهاز</string>
     <string name="note_fallback">الدقة الكاملة غير متاحة — الغلاف من الفيديو</string>
     <string name="note_no_audio">الفيديو بدون صوت</string>
     <string name="note_separator"> • </string>
@@ -56,4 +62,7 @@
     <string name="cd_saved">تم الحفظ</string>
     <string name="cd_camera_icon">أيقونة الكاميرا</string>
     <string name="cd_motion_icon">أيقونة الحركة</string>
+    <string name="cd_switch_camera">تبديل الكاميرا</string>
+    <string name="cd_exposure">شريط الإضاءة</string>
+    <string name="cd_exposure_value">الإضاءة %1$s EV</string>
 </resources>

@@ -31,13 +31,20 @@
         android:background="@drawable/bg_bottom_scrim"
         android:importantForAccessibility="no" />
 
-    <ImageView
+    <com.hamoudi.livephoto.FocusIndicatorView
         android:id="@+id/focusRing"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
+        android:layout_width="76dp"
+        android:layout_height="76dp"
         android:layout_gravity="top|left"
-        android:background="@drawable/bg_focus_ring"
         android:contentDescription="@string/cd_focus"
+        android:visibility="gone" />
+
+    <com.hamoudi.livephoto.ExposureSliderView
+        android:id="@+id/exposureSlider"
+        android:layout_width="56dp"
+        android:layout_height="208dp"
+        android:layout_gravity="top|left"
+        android:contentDescription="@string/cd_exposure"
         android:visibility="gone" />
 
     <LinearLayout
@@ -111,9 +118,11 @@
                 android:src="@drawable/ic_motion" />
 
             <TextView
+                android:id="@+id/durationPillText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="@font/ibm_plex_sans_arabic"
+                android:fontFeatureSettings="tnum"
                 android:text="@string/duration_pill"
                 android:textColor="@color/cream"
                 android:textSize="13sp"
@@ -231,10 +240,40 @@
             android:visibility="gone" />
 
         <TextView
+            android:id="@+id/durationTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="@font/ibm_plex_sans_arabic"
+            android:text="@string/duration_control_title"
+            android:textColor="@color/cream_muted"
+            android:textSize="11sp" />
+
+        <HorizontalScrollView
+            android:id="@+id/durationScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:clipToPadding="false"
+            android:fillViewport="true"
+            android:layoutDirection="ltr"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/durationOptions"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layoutDirection="ltr"
+                android:gravity="center"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <TextView
             android:id="@+id/statusText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:fontFamily="@font/ibm_plex_sans_arabic"
             android:gravity="center"
             android:shadowColor="#99000000"
@@ -245,12 +284,37 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
-        <com.hamoudi.livephoto.ShutterButton
-            android:id="@+id/shutter"
-            android:layout_width="108dp"
-            android:layout_height="108dp"
-            android:layout_marginTop="12dp"
-            android:contentDescription="@string/cd_shutter" />
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp">
+
+            <com.hamoudi.livephoto.ShutterButton
+                android:id="@+id/shutter"
+                android:layout_width="108dp"
+                android:layout_height="108dp"
+                android:layout_gravity="center_horizontal"
+                android:contentDescription="@string/cd_shutter" />
+
+            <FrameLayout
+                android:id="@+id/switchCamera"
+                android:layout_width="54dp"
+                android:layout_height="54dp"
+                android:layout_gravity="center_vertical|end"
+                android:background="@drawable/bg_circle_glass"
+                android:clickable="true"
+                android:contentDescription="@string/cd_switch_camera"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/switchCameraIcon"
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@string/cd_switch_camera"
+                    android:src="@drawable/ic_switch_camera" />
+            </FrameLayout>
+        </FrameLayout>
 
         <TextView
             android:id="@+id/hintText"
