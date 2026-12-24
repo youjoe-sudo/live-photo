@@ -606,7 +606,7 @@ class MainActivity : AppCompatActivity() {
             CaptureController.FlashMode.ON -> CaptureController.FlashMode.TORCH
             CaptureController.FlashMode.TORCH -> CaptureController.FlashMode.OFF
         }
-        controller?.setFlashMode(flashMode)
+        controller?.updateFlashMode(flashMode)
         saveCaptureOptions()
         updateCaptureOptionsUi()
     }

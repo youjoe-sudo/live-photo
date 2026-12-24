@@ -807,7 +807,7 @@ class CaptureController(
             else ImageCapture.FLASH_MODE_OFF
     }
 
-    fun setFlashMode(mode: FlashMode) {
+    fun updateFlashMode(mode: FlashMode) {
         flashMode = mode
         applyFlash()
     }
