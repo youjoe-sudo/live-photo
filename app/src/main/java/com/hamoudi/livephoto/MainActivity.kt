@@ -46,6 +46,8 @@ class MainActivity : AppCompatActivity() {
     private var selectedDurationSeconds = CaptureController.DEFAULT_DURATION_SECONDS
     private var canSwitchCamera = false
     private var focusRequestId = 0
+    private var flashMode = CaptureController.FlashMode.OFF
+    private var wideAspect = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -129,11 +131,23 @@ class MainActivity : AppCompatActivity() {
             previewView = binding.previewView,
             listener = controllerListener
         )
+        flashMode = when (prefs.getString(KEY_FLASH, null)) {
+            "on" -> CaptureController.FlashMode.ON
+            "torch" -> CaptureController.FlashMode.TORCH
+            else -> CaptureController.FlashMode.OFF
+        }
+        wideAspect = prefs.getBoolean(KEY_ASPECT, false)
         captureController.durationSeconds = selectedDurationSeconds
+        captureController.flashMode = flashMode
+        captureController.wideAspect = wideAspect
         controller = captureController
 
         buildDurationOptions()
         updateDurationUi()
+
+        binding.flashButton.setOnClickListener { cycleFlash() }
+        binding.aspectChip.setOnClickListener { toggleAspect() }
+        updateCaptureOptionsUi()
 
         binding.shutter.setOnClickListener { onShutterClick() }
         binding.shutter.isEnabled = false
@@ -586,10 +600,63 @@ class MainActivity : AppCompatActivity() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    private fun cycleFlash() {
+        flashMode = when (flashMode) {
+            CaptureController.FlashMode.OFF -> CaptureController.FlashMode.ON
+            CaptureController.FlashMode.ON -> CaptureController.FlashMode.TORCH
+            CaptureController.FlashMode.TORCH -> CaptureController.FlashMode.OFF
+        }
+        controller?.setFlashMode(flashMode)
+        saveCaptureOptions()
+        updateCaptureOptionsUi()
+    }
+
+    private fun toggleAspect() {
+        wideAspect = !wideAspect
+        controller?.setAspect(wideAspect)
+        saveCaptureOptions()
+        updateCaptureOptionsUi()
+    }
+
+    private fun saveCaptureOptions() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_ASPECT, wideAspect)
+            .putString(
+                KEY_FLASH,
+                when (flashMode) {
+                    CaptureController.FlashMode.ON -> "on"
+                    CaptureController.FlashMode.TORCH -> "torch"
+                    CaptureController.FlashMode.OFF -> "off"
+                }
+            )
+            .apply()
+    }
+
+    private fun updateCaptureOptionsUi() {
+        binding.flashButton.setImageResource(
+            when (flashMode) {
+                CaptureController.FlashMode.OFF -> R.drawable.ic_flash_off
+                CaptureController.FlashMode.ON -> R.drawable.ic_flash_on
+                CaptureController.FlashMode.TORCH -> R.drawable.ic_flash_torch
+            }
+        )
+        binding.flashButton.alpha = if (flashMode == CaptureController.FlashMode.OFF) 0.55f else 1f
+        binding.flashButton.contentDescription = getString(
+            when (flashMode) {
+                CaptureController.FlashMode.OFF -> R.string.flash_off
+                CaptureController.FlashMode.ON -> R.string.flash_on
+                CaptureController.FlashMode.TORCH -> R.string.flash_torch
+            }
+        )
+        binding.aspectChip.text = getString(if (wideAspect) R.string.aspect_169 else R.string.aspect_43)
+    }
+
     companion object {
         private const val PREFS = "live_photo_prefs"
         private const val KEY_ASKED_CAMERA = "asked_camera"
         private const val KEY_DURATION = "duration_seconds"
+        private const val KEY_FLASH = "flash_mode"
+        private const val KEY_ASPECT = "aspect_wide"
         private const val SLIDER_HIDE_DELAY_MS = 5_500L
     }
 }

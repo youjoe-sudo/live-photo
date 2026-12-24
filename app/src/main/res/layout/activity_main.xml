@@ -15,7 +15,7 @@
         android:contentDescription="@string/cd_preview"
         android:focusable="true"
         app:implementationMode="performance"
-        app:scaleType="fillCenter" />
+        app:scaleType="fitCenter" />
 
     <View
         android:layout_width="match_parent"
@@ -98,6 +98,31 @@
                     android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <ImageView
+            android:id="@+id/flashButton"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_pill_dark"
+            android:contentDescription="@string/flash_off"
+            android:padding="9dp"
+            android:src="@drawable/ic_flash_off"
+            app:tint="@color/cream" />
+
+        <TextView
+            android:id="@+id/aspectChip"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_pill_dark"
+            android:fontFamily="@font/ibm_plex_sans_arabic"
+            android:gravity="center"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/aspect_43"
+            android:textColor="@color/cream"
+            android:textSize="12sp" />
 
         <LinearLayout
             android:layout_width="wrap_content"

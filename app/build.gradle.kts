@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// On GitHub Actions the run number is the versionCode, so every build installs over the
+// previous one instead of needing an uninstall first.
+val ciRun = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull
+val appVersionCode = (providers.gradleProperty("versionCode").orNull ?: ciRun ?: "1").toInt()
+
 android {
     namespace = "com.hamoudi.livephoto"
     compileSdk = 36
@@ -11,13 +16,29 @@ android {
         applicationId = "com.hamoudi.livephoto"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = "1.2.$appVersionCode"
+    }
+
+    // One fixed key for every build, otherwise Android refuses to update over the old APK.
+    signingConfigs {
+        create("stable") {
+            storeFile = rootProject.file("keystore/livephoto.keystore")
+            storePassword = "livephoto2026"
+            keyAlias = "livephoto"
+            keyPassword = "livephoto2026"
+        }
     }
 
     buildTypes {
-        debug { isMinifyEnabled = false }
-        release { isMinifyEnabled = false }
+        debug {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stable")
+        }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("stable")
+        }
     }
 
     compileOptions {

@@ -5,13 +5,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import android.util.Range
 import android.view.Surface
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -103,6 +108,14 @@ class CaptureController(
     )
 
     var audioEnabled: Boolean = true
+
+    enum class FlashMode { OFF, ON, TORCH }
+
+    /** Off, fires with the photo, or lit for the whole session. */
+    var flashMode: FlashMode = FlashMode.OFF
+
+    /** 4:3 keeps the whole sensor; 16:9 is the cropped frame. Preview, still and clip share it. */
+    var wideAspect: Boolean = false
     val isRunning: Boolean get() = started
 
     /** Total Live Photo duration in seconds. The tap sits in the middle. */
@@ -687,53 +700,173 @@ class CaptureController(
             CameraSelector.LENS_FACING_BACK
         }
 
+        val aspect = if (wideAspect) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val previewUseCase = Preview.Builder()
             .setTargetRotation(Surface.ROTATION_0)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(
+                        AspectRatioStrategy(aspect, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+                    )
+                    .build()
+            )
             .build()
             .also { it.setSurfaceProvider(previewView.surfaceProvider) }
-
-        val qualitySelector = QualitySelector.fromOrderedList(
-            listOf(Quality.FHD, Quality.HD, Quality.SD),
-            FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
-        )
-        val newRecorder = Recorder.Builder()
-            .setQualitySelector(qualitySelector)
-            .build()
-        val videoUseCase = VideoCapture.withOutput(newRecorder)
-        videoUseCase.targetRotation = Surface.ROTATION_0
 
         val imageUseCase = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setJpegQuality(100)
             .setTargetRotation(Surface.ROTATION_0)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(
+                        AspectRatioStrategy(aspect, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+                    )
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .build()
+            )
             .build()
 
         preview = previewUseCase
-        recorder = newRecorder
-        videoCapture = videoUseCase
+        imageCapture = imageUseCase
+        fullRes = false
 
-        try {
-            camera = cameraProvider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                previewUseCase,
-                imageUseCase,
-                videoUseCase
-            )
-            imageCapture = imageUseCase
-            fullRes = true
-        } catch (_: Throwable) {
-            cameraProvider.unbindAll()
-            camera = cameraProvider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                previewUseCase,
-                videoUseCase
-            )
-            imageCapture = null
-            fullRes = false
+        // Highest video quality that still leaves a full still next to it. The still is the
+        // photo people look at, so it is only given up after every still-capable rung failed.
+        var bound = false
+        for (candidate in videoCandidates()) {
+            val newRecorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(candidate.quality))
+                .setAspectRatio(aspect)
+                .build()
+            val videoUseCase = VideoCapture.Builder(newRecorder)
+                .setTargetFrameRate(Range(candidate.fps, candidate.fps))
+                .build()
+            videoUseCase.targetRotation = Surface.ROTATION_0
+            recorder = newRecorder
+            videoCapture = videoUseCase
+            try {
+                cameraProvider.unbindAll()
+            } catch (_: Exception) {
+            }
+            try {
+                camera = if (candidate.withStill) {
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        selector,
+                        previewUseCase,
+                        imageUseCase,
+                        videoUseCase
+                    )
+                } else {
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        selector,
+                        previewUseCase,
+                        videoUseCase
+                    )
+                }
+                fullRes = candidate.withStill
+                bound = true
+                break
+            } catch (_: Throwable) {
+                try {
+                    cameraProvider.unbindAll()
+                } catch (_: Exception) {
+                }
+            }
         }
+        if (!bound) throw IllegalStateException("No supported camera combination")
+        if (!fullRes) imageCapture = null
+        applyFlash()
         cameraGeneration++
+    }
+
+    private data class VideoCandidate(val quality: Quality, val fps: Int, val withStill: Boolean)
+
+    private fun videoCandidates(): List<VideoCandidate> {
+        val list = ArrayList<VideoCandidate>()
+        for (quality in listOf(Quality.UHD, Quality.FHD, Quality.HD)) {
+            list.add(VideoCandidate(quality, 60, true))
+            list.add(VideoCandidate(quality, 30, true))
+        }
+        list.add(VideoCandidate(Quality.FHD, 30, false))
+        list.add(VideoCandidate(Quality.HD, 30, false))
+        return list
+    }
+
+    /** Applies the flash mode to the bound camera and to the still capture. */
+    private fun applyFlash() {
+        val cam = camera ?: return
+        val hasFlash = cam.cameraInfo.hasFlashUnit()
+        if (hasFlash) {
+            cam.cameraControl.enableTorch(flashMode == FlashMode.TORCH)
+        }
+        imageCapture?.flashMode =
+            if (flashMode == FlashMode.ON && hasFlash) ImageCapture.FLASH_MODE_ON
+            else ImageCapture.FLASH_MODE_OFF
+    }
+
+    fun setFlashMode(mode: FlashMode) {
+        flashMode = mode
+        applyFlash()
+    }
+
+    /** Rebuilds the session so preview, still and clip move to the other aspect ratio. */
+    fun setAspect(wide: Boolean) {
+        if (wide == wideAspect) return
+        wideAspect = wide
+        if (!started || switching || captureInProgress) return
+        if (phase == Phase.CAPTURING || phase == Phase.PROCESSING) return
+        val cameraProvider = provider ?: return
+
+        switching = true
+        activeGeneration++
+        cameraGeneration++
+        tickerJob?.cancel()
+        rotateJob?.cancel()
+        tickerJob = null
+        rotateJob = null
+        pendingStop = null
+        pendingStill = null
+
+        val oldRecording = activeRecording
+        val oldFile = segmentFile
+        activeRecording = null
+        segmentFile = null
+        segmentStarted = false
+        if (oldRecording != null) {
+            try {
+                oldRecording.stop()
+            } catch (_: Exception) {
+                oldFile?.delete()
+            }
+        } else {
+            oldFile?.delete()
+        }
+        try {
+            cameraProvider.unbindAll()
+        } catch (_: Exception) {
+        }
+        camera = null
+        preview = null
+        imageCapture = null
+        videoCapture = null
+        recorder = null
+
+        phase = Phase.PREPARING
+        emit(0f)
+        try {
+            bindUseCases(cameraProvider)
+        } catch (_: Throwable) {
+            switching = false
+            listener.onError(context.getString(R.string.capture_error_generic))
+            return
+        }
+        switching = false
+        applyExposureReset()
+        emitCameraInfo()
+        if (started) startRollingSegment()
     }
 
     private fun hasCameraSafe(

@@ -65,4 +65,11 @@
     <string name="cd_switch_camera">تبديل الكاميرا</string>
     <string name="cd_exposure">شريط الإضاءة</string>
     <string name="cd_exposure_value">الإضاءة %1$s EV</string>
+
+    <!-- Capture options -->
+    <string name="flash_off">الفلاش مقفول</string>
+    <string name="flash_on">الفلاش يضرب مع الصورة</string>
+    <string name="flash_torch">الفلاش شغال دايم</string>
+    <string name="aspect_43">4:3</string>
+    <string name="aspect_169">16:9</string>
 </resources>
